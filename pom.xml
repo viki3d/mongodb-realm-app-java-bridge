@@ -30,22 +30,32 @@
             <artifactId>json</artifactId>
             <version>20251224</version>
         </dependency>
-        <dependency>
-            <groupId>org.mongodb</groupId>
-            <artifactId>bson</artifactId>
-            <version>5.6.5</version>
-        </dependency>
+
+        
+        <!-- 
+			Implicitely adds 2 dependenices: "mongodb-driver-core" and "bson"
+			 └── mongodb-driver-sync (The API)
+			      ├── mongodb-driver-core (The internal engine)
+			      └── bson (The data format library)			
+		-->
         <dependency>
             <groupId>org.mongodb</groupId>
             <artifactId>mongodb-driver-sync</artifactId>
             <version>5.6.4</version>
         </dependency>
+        <!--
+			These 2 dependecies are already added (implicitely). See above.
         <dependency>
             <groupId>org.mongodb</groupId>
             <artifactId>mongodb-driver-core</artifactId>
             <version>5.6.5</version>
         </dependency>
-        
+        <dependency>
+            <groupId>org.mongodb</groupId>
+            <artifactId>bson</artifactId>
+            <version>5.6.5</version>
+        </dependency>
+        -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

@@ -1,7 +1,7 @@
 package com.viki3d.mongodb.vibookstore.javabridge;
 
 /**
- * Execute a query against MongoDB.
+ * Interface for execution of the MongoDB queries.
  */
 public interface MongoDbQueryExecutable {
 
