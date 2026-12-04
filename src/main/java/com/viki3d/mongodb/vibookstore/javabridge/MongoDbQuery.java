@@ -13,7 +13,6 @@ public enum MongoDbQuery {
   GET_BOOKS_BY_AUTHOR("get-books-by-author"),
   GET_COUNT_OF_BOOKS_PER_AUTHOR("get-count-of-books-per-author"),
   GET_COUNT_OF_BOOKS_PER_YEAR("get-count-of-books-per-year")
-//  NONE("none")
   ;
 
   private final String value;
@@ -27,16 +26,16 @@ public enum MongoDbQuery {
   }
 
   /**
-   * Creates a {@MongoDbQuery} from a string.
+   * Creates a {@MongoDbQuery} from a string (e.g.: "get-all-books").
    *
    * @param text The string to be parsed.
-   * 
+   *
    * @return {@MongoDbQuery} value.
    */
   public static MongoDbQuery fromString(String text) {
-    for (MongoDbQuery q : MongoDbQuery.values()) {
-      if (q.value.equalsIgnoreCase(text)) {
-        return q;
+    for (MongoDbQuery mongoDbQuery : MongoDbQuery.values()) {
+      if (mongoDbQuery.value.equalsIgnoreCase(text)) {
+        return mongoDbQuery;
       }
     }
     throw new IllegalArgumentException("No MongoDbQuery found for string: " + text);
