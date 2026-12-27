@@ -4,10 +4,17 @@ import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.ServerApi;
 import com.mongodb.ServerApiVersion;
+import com.mongodb.client.AggregateIterable;
+import com.mongodb.client.DistinctIterable;
+import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.Accumulators;
+import com.mongodb.client.model.Aggregates;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Sorts;
 import com.mongodb.internal.VisibleForTesting;
 import com.mongodb.lang.NonNull;
 import java.io.File;
@@ -15,8 +22,10 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Properties;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -89,7 +98,8 @@ public class MongoDbQueryExecutor implements MongoDbQueryExecutable {
 
   @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
   boolean isExternalConfigurationFilePresent() {
-    return new File(".", CONFIG_FILE).exists();
+    return new File(".", CONFIG_FILE).exists(); // java.io
+    //return Files.isRegularFile(Paths.get(".", CONFIG_FILE)); // java.nio
   }
 
   @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
@@ -173,6 +183,70 @@ public class MongoDbQueryExecutor implements MongoDbQueryExecutable {
   }
 
   @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  String[] loadAuthorNames(String[] args) {
+    if (args.length != 2 && args.length != 3) {
+      phpStream.out(
+        new JSONObject()
+          .put(JSON_KEY_ERROR, "Author parameters missing or ambiguous. Missing or extra parameter?"
+            + " See usage.")
+          .put(JSON_KEY_USAGE, generateJsonArrayUsage()),
+          ExitCode.AUTHOR_PARAMETERS_MISSING_OR_AMBIGUOUS
+      );
+      return new String[] {};
+    }
+
+    String authorFirstname = args[1];
+    String authorLastname = args.length == 3 ? args[2] : "";
+    return new String[] { authorFirstname, authorLastname};
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  MongoClient createMongoClient(MongoClientSettings mongoClientSettings) {
+    return MongoClients.create(mongoClientSettings);
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  @NonNull MongoCollection<Document> loadMongoCollection(String collectionName) {
+    MongoCollection<Document> collection;
+
+    // Prepare connection string
+    String connectionString = MONGO_DB_CONNECTION_STRING_TEMPLATE
+        .replace(CONFIG_KEY_USERNAME, config.getProperty(CONFIG_KEY_USERNAME))
+        .replace(CONFIG_KEY_PASSWORD, config.getProperty(CONFIG_KEY_PASSWORD))
+        .replace(CONFIG_KEY_CLUSTER_URL, config.getProperty(CONFIG_KEY_CLUSTER_URL));
+
+    ConnectionString mongoConnectionString = new ConnectionString(connectionString);
+    MongoClientSettings mongoClientSettings = MongoClientSettings.builder()
+        .applyConnectionString(mongoConnectionString)
+        .serverApi(ServerApi.builder()
+        .version(ServerApiVersion.V1).build())
+        .build();
+
+    try {
+      // Initialize client. Might throw an exception if the connection string is malformed
+      mongoClient = createMongoClient(mongoClientSettings);
+
+      // Initialize database
+      MongoDatabase database = mongoClient.getDatabase(config.getProperty(CONFIG_KEY_DATABASE));
+
+      // Initialize collection (table)
+      collection = database.getCollection(collectionName);
+    } catch (Exception e) {
+      if (mongoClient != null) {
+        mongoClient.close();
+      }
+
+      phpStream.out(new JSONObject().put(JSON_KEY_ERROR, "MongoDb failed to connect "
+          + config.getProperty(CONFIG_KEY_CLUSTER_URL)),
+          ExitCode.MONGO_DB_CONNECTION_FAILED);
+
+      // Java compiler is not smart enough to catch that we already exit, so throw:
+      throw new IllegalStateException("Process already terminated with System.exit(4)");
+    }
+    return collection;
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
   JSONArray generateJsonArrayUsage() {
     return
         new JSONArray()
@@ -188,6 +262,223 @@ public class MongoDbQueryExecutor implements MongoDbQueryExecutable {
   @Override
   public void execute(String[] args) {
 
+    if (args.length == 0) {
+      phpStream.out(
+        new JSONObject()
+           .put(JSON_KEY_ERROR, "Arguments missing. See usage.")
+           .put(JSON_KEY_USAGE, generateJsonArrayUsage()),
+          ExitCode.ARGUMENTS_MISSING
+      );
+    } else {
+      JSONObject jsonOutput = new JSONObject();
+      loadConfiguration();
+      MongoDbQuery mongoDbQuery = loadMongDbQuery(args[0]);
+      String mongoDbCollectionName = config.getProperty(CONFIG_KEY_COLLECTION);
+      MongoCollection<Document> collection = loadMongoCollection(mongoDbCollectionName);
+
+      switch (mongoDbQuery) {
+        case GET_ALL_BOOKS:
+          jsonOutput = getAllBooks(collection);
+          break;
+        case GET_ALL_AUTHORS:
+          jsonOutput = getAllAuthors(collection);
+          break;
+        case GET_ALL_COUNTRIES:
+          jsonOutput = getAllCountries(collection);
+          break;
+        case GET_AUTHORS_BY_COUNTRY:
+          String country = loadCountryParameter(args);
+          jsonOutput = getAuthorsByCountry(collection, country);
+          break;
+        case GET_BOOKS_BY_AUTHOR:
+          String[] authorNames = loadAuthorNames(args);
+          String firstname = authorNames[0];
+          String lastname = authorNames[1];
+          jsonOutput = getBooksByAuthor(collection, firstname, lastname);
+          break;
+        case GET_COUNT_OF_BOOKS_PER_AUTHOR:
+          jsonOutput = getCountOfBooksPerAuthor(collection);
+          break;
+        case GET_COUNT_OF_BOOKS_PER_YEAR:
+          jsonOutput = getCountOfBooksPerYear(collection);
+          break;
+        default:
+          // default case is handled in method: loadMongDbQuery(String mongDbQueryName)
+          int testDefaultCase = 999999;
+      }
+
+      if (mongoClient != null) {
+        mongoClient.close();
+      }
+
+      phpStream.out(jsonOutput, ExitCode.SUCCESS);
+    }
+
+  }
+
+  /**
+   * The mongoDocument.toJson() returns String with unwanted fields. So we need this custom method
+   * to prepare exactly what we need.
+   *
+   * @param mongoDocument The MongoDB document, holding a book, which we will extract later as JSON.
+   *
+   * @return A JSON object, representing a book.
+   */
+  private JSONObject prepareBook(Document mongoDocument) {
+    return new JSONObject()
+        .put(DB_KEY_ID, mongoDocument.get(DB_KEY_ID))
+        .put(DB_KEY_TITLE, mongoDocument.get(DB_KEY_TITLE))
+        .put(DB_KEY_YEAR, mongoDocument.get(DB_KEY_YEAR))
+        .put(DB_KEY_TAGS, mongoDocument.get(DB_KEY_TAGS))
+        .put(DB_KEY_AUTHOR, mongoDocument.get(DB_KEY_AUTHOR));
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  JSONObject getAllBooks(MongoCollection<Document> collection) {
+
+    // Retrieve books
+    FindIterable<Document> tableRecords = collection.find();
+
+    // Create books array; mongoDocument.toJson() returns String with unwanted fields
+    JSONArray booksArr = new JSONArray();
+    JSONObject book;
+    for (Document mongoDocument : tableRecords) {
+      book = prepareBook(mongoDocument);
+      booksArr.put(book);
+    }
+
+    return new JSONObject().put(JSON_KEY_BOOKS, booksArr);
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  JSONObject getAllAuthors(MongoCollection<Document> collection) {
+
+    // Retrieve authors
+    DistinctIterable<Document> authorsRecords = collection.distinct(DB_KEY_AUTHOR, Document.class);
+
+    // Create authors array
+    JSONArray authorsArr = new JSONArray();
+    JSONObject author;
+    for (Document mongoDocument : authorsRecords) {
+      author = new JSONObject()
+         .put(DB_KEY_FIRSTNAME, mongoDocument.get(DB_KEY_FIRSTNAME))
+         .put(DB_KEY_LASTNAME, mongoDocument.get(DB_KEY_LASTNAME))
+         .put(DB_KEY_COUNTRY, mongoDocument.get(DB_KEY_COUNTRY))
+      ;
+      authorsArr.put(author);
+    }
+
+    return new JSONObject().put(JSON_KEY_AUTHORS, authorsArr);
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  JSONObject getAllCountries(MongoCollection<Document> collection) {
+
+    // Retrieve authors by find distinct "author.country"
+    DistinctIterable<String> countriesRecords =
+        collection.distinct(DB_KEY_AUTHOR.concat(".").concat(DB_KEY_COUNTRY), String.class);
+
+    // Add countries to JSON array
+    JSONArray countriesArr = new JSONArray();
+    for (String c : countriesRecords) {
+      countriesArr.put(c);
+    }
+
+    return new JSONObject().put(JSON_KEY_COUNTRIES, countriesArr);
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  JSONObject getAuthorsByCountry(MongoCollection<Document> collection, String country) {
+    // Define filter "author.country"
+    Bson filter = Filters.eq(DB_KEY_AUTHOR.concat(".").concat(DB_KEY_COUNTRY), country);
+
+    // Retrieve authors with our filter
+    DistinctIterable<Document> authorsByCountry =
+        collection.distinct(DB_KEY_AUTHOR, filter, Document.class);
+
+    // Add authors to a JSON array
+    JSONArray authors = new JSONArray();
+    for (Document a : authorsByCountry) {
+      authors.put(a);
+    }
+
+    return new JSONObject().put(JSON_KEY_AUTHORS, authors);
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  JSONObject getBooksByAuthor(MongoCollection<Document> collection, String firstname,
+      String lastname) {
+
+    // Define filter
+    Bson filter = Filters.or(Filters.eq("author.firstname", firstname),
+          Filters.eq("lastname", lastname));
+
+    // Run query with our filter
+    FindIterable<Document> booksByAuthor = collection.find(filter);
+
+    // Create books array
+    JSONArray booksArr = new JSONArray();
+    JSONObject book;
+    for (Document mongoDocument : booksByAuthor) {
+      book = prepareBook(mongoDocument);
+      booksArr.put(book);
+    }
+
+    return new JSONObject().put(JSON_KEY_BOOKS, booksArr);
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  JSONObject getCountOfBooksPerAuthor(MongoCollection<Document> collection) {
+
+    AggregateIterable<Document> aggregateIterable =
+        collection.aggregate(Arrays.asList(
+        Aggregates.group("$author", Accumulators.sum("booksForThisAuthor", 1)),
+        Aggregates.sort(Sorts.descending("booksForThisAuthor"))
+    ));
+
+    JSONObject author;
+    JSONObject authorBooks;
+    JSONArray arr = new JSONArray();
+    for (Document document : aggregateIterable) {
+      Document authorDocument = (Document) document.get("_id");
+
+      author = new JSONObject()
+          .put("firstname", authorDocument.get("firstname"))
+          .put("lastname", authorDocument.get("lastname"))
+          .put("country", authorDocument.get("country"));
+
+      authorBooks = new JSONObject()
+          .put("author", author)
+          .put("booksForThisAuthor", document.getInteger("booksForThisAuthor"));
+
+      arr.put(authorBooks);
+    }
+
+    return new JSONObject().put(JSON_KEY_AUTHORS, arr);
+
+  }
+
+  @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
+  JSONObject getCountOfBooksPerYear(MongoCollection<Document> collection) {
+    // Aggregate number of books per year for each book in the collection (table)
+    AggregateIterable<Document> aggregateIterable =
+        collection.aggregate(Arrays.asList(
+        Aggregates.group("$year", Accumulators.sum("booksForThisYear", 1)),
+        // Sort by year, which is "_id"
+        Aggregates.sort(Sorts.ascending("_id"))
+    ));
+
+    // Add books to a JSON array
+    JSONArray jsonArr = new JSONArray();
+    JSONObject yearBook;
+    for (Document doc : aggregateIterable) {
+      yearBook = new JSONObject()
+          .put("year", doc.getInteger("_id"))
+          .put("booksForThisYear", doc.getInteger("booksForThisYear"));
+      jsonArr.put(yearBook);
+    }
+
+    return new JSONObject().put(JSON_KEY_YEARS, jsonArr);
   }
 
 }
