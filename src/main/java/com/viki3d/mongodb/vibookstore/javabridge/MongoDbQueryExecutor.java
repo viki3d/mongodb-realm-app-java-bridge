@@ -17,10 +17,10 @@ import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.internal.VisibleForTesting;
 import com.mongodb.lang.NonNull;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Properties;
@@ -98,25 +98,26 @@ public class MongoDbQueryExecutor implements MongoDbQueryExecutable {
 
   @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
   boolean isExternalConfigurationFilePresent() {
-    return new File(".", CONFIG_FILE).exists(); // java.io
-    //return Files.isRegularFile(Paths.get(".", CONFIG_FILE)); // java.nio
+    return Files.isRegularFile(Paths.get(".", CONFIG_FILE));
   }
 
   @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
-  File getExternalConfigurationFile() {
-    return new File(".", CONFIG_FILE);
+  Path getExternalConfigurationPath() {
+    return Paths.get(".", CONFIG_FILE);
   }
 
   @VisibleForTesting(otherwise = VisibleForTesting.AccessModifier.PRIVATE)
   void loadConfiguration() {
-    if (isExternalConfigurationFilePresent()) {
+    Path externalConfigPath = getExternalConfigurationPath();
+
+    if (Files.isRegularFile(externalConfigPath)) {
       // Try to load external configuration file from current folder
-      try (FileInputStream fis = new FileInputStream(getExternalConfigurationFile())) {
-        config.load(fis);
+      try (InputStream is = Files.newInputStream(externalConfigPath)) {
+        config.load(is);
       } catch (IOException e) {
-        String currentPath = Paths.get("").toAbsolutePath().toString();
+        String absolutePath = externalConfigPath.toAbsolutePath().normalize().toString();
         phpStream.out(new JSONObject().put(JSON_KEY_ERROR, "Failed to read external config: "
-              + currentPath + File.separator + CONFIG_FILE),
+              + absolutePath),
             ExitCode.CONFIGURATION_FILE_ERROR);
       }
     } else {
@@ -304,7 +305,6 @@ public class MongoDbQueryExecutor implements MongoDbQueryExecutable {
           break;
         default:
           // default case is handled in method: loadMongDbQuery(String mongDbQueryName)
-          int testDefaultCase = 999999;
       }
 
       if (mongoClient != null) {
